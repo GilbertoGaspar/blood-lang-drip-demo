@@ -1,0 +1,481 @@
+namespace blood_drip
+
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng {
+    let s = if seed == 0 { 0x9E3779B97F4A7C15 } else { seed }
+    Rng { state: s }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let x = r.state
+    let x1 = x ^ (x << 13)
+    let x2 = x1 ^ (x1 >> 7)
+    let x3 = x2 ^ (x2 << 17)
+    r.state = x3
+    x3
+}
+
+pub fn Rng.range(mut r: Rng, lo: u64, hi: u64) -> u64 {
+    if hi <= lo {
+        return lo
+    }
+    lo + (r.next_u64() % (hi - lo))
+}
+
+@derive(Copy, Eq)
+pub enum DripStage {
+    Idle
+    Swelling
+    Stretching
+    Retracting
+}
+
+@derive(Copy)
+pub struct Drip {
+    pub col: u64
+    pub stage: DripStage
+    pub length: u64
+    pub max_length: u64
+    pub cooldown: u64
+    pub speed: u64
+    pub accum: u64
+}
+
+@derive(Copy)
+pub struct FallingDrop {
+    pub col: u64
+    pub row: u64
+    pub speed: u64
+    pub accum: u64
+    pub active: bool
+}
+
+@derive(Copy)
+pub struct Splash {
+    pub col: u64
+    pub age: u64
+    pub active: bool
+}
+
+@derive(Copy)
+pub struct RenderOptions {
+    pub ascii: bool
+    pub color: bool
+    pub show_footer: bool
+}
+
+pub struct World {
+    pub tick: u64
+    pub rng: Rng
+    pub drips: Vec<Drip>
+    pub drops: Vec<FallingDrop>
+    pub splashes: Vec<Splash>
+    pub pool: Vec<u8>
+}
+
+pub fn World.new(seed: u64) -> World {
+    let rng = Rng.new(seed)
+    let anchors = drip_anchor_cols()
+    let drips: Vec<Drip> = []
+    for i in 0..anchors.len() {
+        let col = anchors[i]
+        let stagger = rng.range(0, 18)
+        let max_len = rng.range(3, 8)
+        let spd = rng.range(1, 4)
+        drips.push(Drip {
+            col: col
+            stage: .Idle
+            length: 0
+            max_length: max_len
+            cooldown: stagger
+            speed: spd
+            accum: 0
+        })
+    }
+
+    let pool: Vec<u8> = []
+    for _ in 0..BANNER_WIDTH {
+        pool.push(0)
+    }
+
+    World {
+        tick: 0
+        rng: rng
+        drips: move drips
+        drops: []
+        splashes: []
+        pool: move pool
+    }
+}
+
+pub fn World.spawn_drop(mut w: World, col: u64, start_row: u64) {
+    for i in 0..w.drops.len() {
+        if !w.drops[i].active {
+            w.drops[i] = FallingDrop {
+                col: col
+                row: start_row
+                speed: 1
+                accum: 0
+                active: true
+            }
+            return
+        }
+    }
+    w.drops.push(FallingDrop {
+        col: col
+        row: start_row
+        speed: 1
+        accum: 0
+        active: true
+    })
+}
+
+pub fn World.add_pool(mut w: World, col: u64, amount: u8) {
+    if col >= w.pool.len() {
+        return
+    }
+    let cur = w.pool[col].to_u64() + amount.to_u64()
+    w.pool[col] = if cur > 5 { 5 } else { cur.to_u8() }
+}
+
+pub fn World.spawn_splash(mut w: World, col: u64) {
+    // Feed the blood pool at and around the impact column
+    w.add_pool(col, 2)
+    if col > 0 {
+        w.add_pool(col - 1, 1)
+    }
+    if col + 1 < BANNER_WIDTH {
+        w.add_pool(col + 1, 1)
+    }
+
+    for i in 0..w.splashes.len() {
+        if !w.splashes[i].active {
+            w.splashes[i] = Splash { col: col, age: 0, active: true }
+            return
+        }
+    }
+    w.splashes.push(Splash { col: col, age: 0, active: true })
+}
+
+pub fn World.step(mut w: World) {
+    w.tick += 1
+
+    // 1. Advance attached drips
+    for i in 0..w.drips.len() {
+        let d = w.drips[i]
+        match d.stage {
+            .Idle => {
+                if d.cooldown > 0 {
+                    w.drips[i].cooldown = d.cooldown - 1
+                } else {
+                    w.drips[i].stage = .Swelling
+                    w.drips[i].length = 1
+                    w.drips[i].accum = 0
+                }
+            }
+            .Swelling => {
+                let next_acc = d.accum + 1
+                if next_acc >= d.speed + 1 {
+                    w.drips[i].stage = .Stretching
+                    w.drips[i].accum = 0
+                } else {
+                    w.drips[i].accum = next_acc
+                }
+            }
+            .Stretching => {
+                let next_acc = d.accum + 1
+                if next_acc >= d.speed {
+                    w.drips[i].accum = 0
+                    let next_len = d.length + 1
+                    if next_len >= d.max_length {
+                        // Detach a heavy falling droplet from the tip
+                        let drop_row = if next_len < DRIP_HEIGHT { next_len } else { DRIP_HEIGHT - 1 }
+                        w.spawn_drop(d.col, drop_row)
+                        w.drips[i].length = if d.length > 2 { d.length - 2 } else { 1 }
+                        w.drips[i].stage = .Retracting
+                    } else {
+                        w.drips[i].length = next_len
+                    }
+                } else {
+                    w.drips[i].accum = next_acc
+                }
+            }
+            .Retracting => {
+                if d.length > 1 {
+                    w.drips[i].length = d.length - 1
+                } else {
+                    w.drips[i].length = 0
+                    w.drips[i].stage = .Idle
+                    w.drips[i].cooldown = w.rng.range(4, 24)
+                    w.drips[i].max_length = w.rng.range(3, 8)
+                    w.drips[i].speed = w.rng.range(1, 4)
+                }
+            }
+        }
+    }
+
+    // 2. Advance falling droplets (accelerate under gravity)
+    for i in 0..w.drops.len() {
+        if !w.drops[i].active {
+            continue
+        }
+        let drop = w.drops[i]
+        let step_rows = if drop.speed > 2 { 2 } else { 1 }
+        let next_row = drop.row + step_rows
+        if next_row >= DRIP_HEIGHT {
+            w.drops[i].active = false
+            w.spawn_splash(drop.col)
+        } else {
+            w.drops[i].row = next_row
+            w.drops[i].speed = drop.speed + 1
+        }
+    }
+
+    // 3. Advance splashes
+    for i in 0..w.splashes.len() {
+        if !w.splashes[i].active {
+            continue
+        }
+        let next_age = w.splashes[i].age + 1
+        if next_age >= 4 {
+            w.splashes[i].active = false
+        } else {
+            w.splashes[i].age = next_age
+        }
+    }
+
+    // 4. Slow subtle pool evaporation so it stays alive and glistening
+    if w.tick % 25 == 0 {
+        for c in 0..w.pool.len() {
+            if w.pool[c] > 1 {
+                w.pool[c] = w.pool[c] - 1
+            }
+        }
+    }
+}
+
+pub fn World.advance(mut w: World, steps: u64) {
+    for _ in 0..steps {
+        w.step()
+    }
+}
+
+pub fn World.render_into(w: World, opts: RenderOptions, mut out: std.bytes.Bytes) {
+    let indent = "    "
+
+    // Top breathing room
+    out.push_str("\n")
+
+    // 1. Render the BLOOD banner with crimson gradient + heartbeat pulse
+    for row in 0..BANNER_HEIGHT {
+        out.push_str(indent)
+        if opts.color {
+            push_bold_fg(mut out, banner_color(row, w.tick))
+        }
+        let line = if opts.ascii {
+            banner_row_ascii(row)
+        } else {
+            banner_row_unicode(row)
+        }
+        out.push_str(line)
+        if opts.color {
+            push_reset(mut out)
+        }
+        out.push_str("\n")
+    }
+
+    // 2. Build a 2D cell grid for the drip field (DRIP_HEIGHT rows x BANNER_WIDTH cols)
+    // Cell codes:
+    //   0 = empty
+    //   1 = thin strand (│ / |)
+    //   2 = thick strand (┃ / #)
+    //   3 = swelling bud (╻ / v)
+    //   4 = drip tip (● / o)
+    //   5 = falling drop (♦ / O)
+    //   6 = falling drop trail (╷ / .)
+    //   7 = splash center (✦ / *)
+    //   8 = splash wing (· / ~)
+    let cell_count = DRIP_HEIGHT * BANNER_WIDTH
+    let grid: Vec<u8> = Vec.filled<u8>(cell_count, 0)
+
+    // Paint attached drips
+    for i in 0..w.drips.len() {
+        let d = w.drips[i]
+        if d.length == 0 {
+            continue
+        }
+        for r in 0..d.length {
+            if r >= DRIP_HEIGHT {
+                break
+            }
+            let idx = r * BANNER_WIDTH + d.col
+            let is_tip = r + 1 == d.length
+            let code: u8 = if d.stage == .Swelling {
+                3
+            } else if is_tip {
+                4
+            } else if r == 0 {
+                2
+            } else {
+                1
+            }
+            grid[idx] = code
+        }
+    }
+
+    // Paint falling droplets
+    for i in 0..w.drops.len() {
+        let drop = w.drops[i]
+        if !drop.active || drop.row >= DRIP_HEIGHT {
+            continue
+        }
+        let idx = drop.row * BANNER_WIDTH + drop.col
+        grid[idx] = 5
+        if drop.row > 0 {
+            let trail_idx = (drop.row - 1) * BANNER_WIDTH + drop.col
+            if grid[trail_idx] == 0 {
+                grid[trail_idx] = 6
+            }
+        }
+    }
+
+    // Paint splashes on the bottom row of the drip field
+    let splash_row = DRIP_HEIGHT - 1
+    for i in 0..w.splashes.len() {
+        let sp = w.splashes[i]
+        if !sp.active {
+            continue
+        }
+        if sp.age == 0 {
+            grid[splash_row * BANNER_WIDTH + sp.col] = 7
+        } else if sp.age == 1 {
+            if sp.col > 0 {
+                grid[splash_row * BANNER_WIDTH + (sp.col - 1)] = 8
+            }
+            if sp.col + 1 < BANNER_WIDTH {
+                grid[splash_row * BANNER_WIDTH + (sp.col + 1)] = 8
+            }
+            if splash_row > 0 {
+                grid[(splash_row - 1) * BANNER_WIDTH + sp.col] = 6
+            }
+        } else if sp.age == 2 {
+            if sp.col > 1 {
+                grid[splash_row * BANNER_WIDTH + (sp.col - 2)] = 8
+            }
+            if sp.col + 2 < BANNER_WIDTH {
+                grid[splash_row * BANNER_WIDTH + (sp.col + 2)] = 8
+            }
+        }
+    }
+
+    // Emit drip field rows
+    for r in 0..DRIP_HEIGHT {
+        out.push_str(indent)
+        for c in 0..BANNER_WIDTH {
+            let code = grid[r * BANNER_WIDTH + c]
+            if code == 0 {
+                out.push_byte(32)
+            } else {
+                if opts.color {
+                    let is_tip = code == 4 || code == 5 || code == 7
+                    if is_tip {
+                        push_bold_fg(mut out, drip_color(r, true))
+                    } else {
+                        push_fg(mut out, drip_color(r, false))
+                    }
+                }
+                let glyph = cell_glyph(code, opts.ascii)
+                out.push_str(glyph)
+                if opts.color {
+                    push_reset(mut out)
+                }
+            }
+        }
+        out.push_str("\n")
+    }
+
+    // 3. Emit the glistening blood pool floor
+    out.push_str(indent)
+    for c in 0..BANNER_WIDTH {
+        let lvl = w.pool[c]
+        if lvl == 0 {
+            if opts.color {
+                push_fg(mut out, Rgb { r: 48, g: 6, b: 10 })
+            }
+            out.push_str(if opts.ascii { "_" } else { "─" })
+            if opts.color {
+                push_reset(mut out)
+            }
+        } else {
+            if opts.color {
+                push_fg(mut out, pool_color(lvl))
+            }
+            let glyph = pool_glyph(lvl, opts.ascii)
+            out.push_str(glyph)
+            if opts.color {
+                push_reset(mut out)
+            }
+        }
+    }
+    out.push_str("\n")
+
+    // 4. Optional sleek subtle footer
+    if opts.show_footer {
+        out.push_str("\n")
+        out.push_str(indent)
+        if opts.color {
+            push_fg(mut out, Rgb { r: 120, g: 30, b: 38 })
+        }
+        out.push_str("  B L O O D  ")
+        out.push_str(if opts.ascii { "--" } else { "──" })
+        out.push_str("  press Ctrl+C to exit")
+        if opts.color {
+            push_reset(mut out)
+        }
+        out.push_str("\n")
+    }
+}
+
+pub fn cell_glyph(code: u8, ascii: bool) -> str {
+    if ascii {
+        return match code {
+            1 => "|"
+            2 => "#"
+            3 => "v"
+            4 => "o"
+            5 => "O"
+            6 => "."
+            7 => "*"
+            8 => "~"
+            _ => " "
+        }
+    }
+    match code {
+        1 => "│"
+        2 => "┃"
+        3 => "╻"
+        4 => "●"
+        5 => "♦"
+        6 => "╷"
+        7 => "✦"
+        8 => "·"
+        _ => " "
+    }
+}
+
+pub fn pool_glyph(level: u8, ascii: bool) -> str {
+    if ascii {
+        if level >= 4 { return "=" }
+        if level >= 2 { return "~" }
+        return "."
+    }
+    if level >= 4 { return "▓" }
+    if level >= 3 { return "▒" }
+    if level >= 2 { return "▄" }
+    "░"
+}

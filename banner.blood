@@ -1,0 +1,154 @@
+namespace blood_drip
+
+pub const BANNER_WIDTH: u64 = 43
+pub const BANNER_HEIGHT: u64 = 6
+pub const DRIP_HEIGHT: u64 = 12
+pub const TOTAL_HEIGHT: u64 = 19
+
+pub fn banner_row_unicode(row: u64) -> str {
+    match row {
+        0 => "██████╗ ██╗      ██████╗  ██████╗ ██████╗  "
+        1 => "██╔══██╗██║     ██╔═══██╗██╔═══██╗██╔══██╗ "
+        2 => "██████╔╝██║     ██║   ██║██║   ██║██║  ██║ "
+        3 => "██╔══██╗██║     ██║   ██║██║   ██║██║  ██║ "
+        4 => "██████╔╝███████╗╚██████╔╝╚██████╔╝██████╔╝ "
+        5 => "╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝  "
+        _ => "                                           "
+    }
+}
+
+pub fn banner_row_ascii(row: u64) -> str {
+    match row {
+        0 => "######. ##.      ######.  ######. ######.  "
+        1 => "##...##.##|     ##....##.##....##.##...##. "
+        2 => "######..##|     ##|   ##|##|   ##|##|  ##| "
+        3 => "##...##.##|     ##|   ##|##|   ##|##|  ##| "
+        4 => "######..#######..######...######..######.. "
+        5 => "......  .......  ......   ......  ......   "
+        _ => "                                           "
+    }
+}
+
+pub fn drip_anchor_cols() -> Vec<u64> {
+    // Anchored under the heavy bottom strokes of B, L, O, O, D
+    [1, 3, 5, 9, 12, 14, 18, 21, 23, 27, 30, 32, 35, 38, 40]
+}
+
+@derive(Copy, Eq)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn push_esc(mut out: std.bytes.Bytes, code: str) {
+    out.push_byte(27)
+    out.push_byte(91)
+    out.push_str(code)
+}
+
+pub fn push_fg(mut out: std.bytes.Bytes, c: Rgb) {
+    out.push_byte(27)
+    out.push_str("[38;2;")
+    out.push_u64(c.r.to_u64())
+    out.push_byte(59)
+    out.push_u64(c.g.to_u64())
+    out.push_byte(59)
+    out.push_u64(c.b.to_u64())
+    out.push_byte(109)
+}
+
+pub fn push_bold_fg(mut out: std.bytes.Bytes, c: Rgb) {
+    out.push_byte(27)
+    out.push_str("[1;38;2;")
+    out.push_u64(c.r.to_u64())
+    out.push_byte(59)
+    out.push_u64(c.g.to_u64())
+    out.push_byte(59)
+    out.push_u64(c.b.to_u64())
+    out.push_byte(109)
+}
+
+pub fn push_reset(mut out: std.bytes.Bytes) {
+    push_esc(mut out, "0m")
+}
+
+pub fn clamp_u8(v: i64) -> u8 {
+    if v < 0 {
+        return 0
+    }
+    if v > 255 {
+        return 255
+    }
+    v.to_u8()
+}
+
+pub fn banner_color(row: u64, tick: u64) -> Rgb {
+    // Rich arterial crimson gradient from bright scarlet top to dark blood shadow bottom
+    let base_r: i64 = match row {
+        0 => 242
+        1 => 222
+        2 => 196
+        3 => 168
+        4 => 136
+        _ => 92
+    }
+    let base_g: i64 = match row {
+        0 => 28
+        1 => 16
+        2 => 10
+        3 => 7
+        4 => 5
+        _ => 3
+    }
+    let base_b: i64 = match row {
+        0 => 44
+        1 => 28
+        2 => 20
+        3 => 15
+        4 => 12
+        _ => 10
+    }
+
+    // Subtle heartbeat pulse (period 36 ticks)
+    let phase = tick % 36
+    let pulse: i64 = if phase == 0 || phase == 4 {
+        18
+    } else if phase == 1 || phase == 3 || phase == 5 {
+        10
+    } else if phase == 2 {
+        6
+    } else {
+        0
+    }
+
+    Rgb {
+        r: clamp_u8(base_r + pulse)
+        g: clamp_u8(base_g + (pulse / 3))
+        b: clamp_u8(base_b + (pulse / 2))
+    }
+}
+
+pub fn drip_color(depth: u64, is_tip: bool) -> Rgb {
+    if is_tip {
+        // Glossy bright crimson droplet highlight
+        return Rgb { r: 255, g: 52, b: 68 }
+    }
+    if depth <= 1 {
+        return Rgb { r: 148, g: 8, b: 18 }
+    }
+    if depth <= 3 {
+        return Rgb { r: 182, g: 12, b: 24 }
+    }
+    Rgb { r: 214, g: 18, b: 32 }
+}
+
+pub fn pool_color(level: u8) -> Rgb {
+    if level >= 4 {
+        return Rgb { r: 196, g: 14, b: 28 }
+    }
+    if level >= 2 {
+        return Rgb { r: 145, g: 8, b: 18 }
+    }
+    Rgb { r: 96, g: 5, b: 14 }
+}

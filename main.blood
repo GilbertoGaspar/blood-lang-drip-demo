@@ -1,13 +1,185 @@
 namespace blood_drip
 
-pub fn greet() -> str {
-    "hello from blood_drip\n"
+@derive(Copy, Eq)
+pub struct Config {
+    pub frames: u64
+    pub fps: u64
+    pub seed: u64
+    pub ascii: bool
+    pub color: bool
+    pub once: bool
+    pub help: bool
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub enum ParseError {
+    UnknownFlag(str)
+    MissingValue(str)
+    InvalidNumber(str)
 }
 
-test "greets" {
-    assert greet() == "hello from blood_drip\n"
+pub fn default_config() -> Config {
+    Config {
+        frames: 0
+        fps: 18
+        seed: 0xB100D
+        ascii: false
+        color: true
+        once: false
+        help: false
+    }
+}
+
+pub fn parse_args(args: [str]) -> Config fails { ParseError } {
+    let cfg = default_config()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-h" || arg == "--help" {
+            cfg.help = true
+            return cfg
+        } else if arg == "--ascii" {
+            cfg.ascii = true
+        } else if arg == "--no-color" {
+            cfg.color = false
+        } else if arg == "--once" {
+            cfg.once = true
+        } else if arg == "--frames" {
+            if i + 1 >= args.len() {
+                fail .MissingValue("--frames")
+            }
+            i += 1
+            let n = std.num.parse_u64(args[i]) catch {
+                _ => fail .InvalidNumber(args[i].clone())
+            }
+            cfg.frames = n
+        } else if arg == "--fps" {
+            if i + 1 >= args.len() {
+                fail .MissingValue("--fps")
+            }
+            i += 1
+            let n = std.num.parse_u64(args[i]) catch {
+                _ => fail .InvalidNumber(args[i].clone())
+            }
+            if n == 0 || n > 60 {
+                fail .InvalidNumber(args[i].clone())
+            }
+            cfg.fps = n
+        } else if arg == "--seed" {
+            if i + 1 >= args.len() {
+                fail .MissingValue("--seed")
+            }
+            i += 1
+            let n = std.num.parse_u64(args[i]) catch {
+                _ => fail .InvalidNumber(args[i].clone())
+            }
+            cfg.seed = n
+        } else {
+            fail .UnknownFlag(arg.clone())
+        }
+        i += 1
+    }
+    cfg
+}
+
+pub fn usage() -> str {
+    """
+    blood_drip — animated dripping BLOOD ASCII art
+
+    Usage:
+      blood_drip [OPTIONS]
+
+    Options:
+      --frames N    Run N animation frames and exit (0 = infinite, default: 0)
+      --fps N       Frames per second, 1..60 (default: 18)
+      --seed N      Deterministic PRNG seed (default: 725005)
+      --once        Render a single mid-drip snapshot without alternate screen
+      --ascii       Use pure 7-bit ASCII characters instead of Unicode blocks
+      --no-color    Disable 24-bit ANSI crimson color output
+      -h, --help    Show this help message
+    """
+}
+
+pub fn run_cli(cfg: Config) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if cfg.help {
+        std.sys.Stdio.write_out(usage())?
+        return
+    }
+
+    let world = World.new(cfg.seed)
+    let buf = std.bytes.Bytes.with_capacity(8192)
+
+    if cfg.once {
+        // Advance so drips, falling drops, and the pool are already dramatic
+        world.advance(42)
+        let opts = RenderOptions {
+            ascii: cfg.ascii
+            color: cfg.color
+            show_footer: false
+        }
+        world.render_into(opts, mut buf)
+        std.sys.Stdio.write_out(buf.view_of())?
+        return
+    }
+
+    // Enter alternate screen and hide cursor; restore on structured exit
+    let setup = std.bytes.Bytes.with_capacity(64)
+    push_esc(mut setup, "?1049h")
+    push_esc(mut setup, "?25l")
+    push_esc(mut setup, "2J")
+    std.sys.Stdio.write_out(setup.view_of())?
+
+    defer {
+        let cleanup = std.bytes.Bytes.with_capacity(64)
+        push_reset(mut cleanup)
+        push_esc(mut cleanup, "?25h")
+        push_esc(mut cleanup, "?1049l")
+        std.sys.Stdio.write_out(cleanup.view_of()) catch { std.sys.IoError { .. } => () }
+    }
+
+    let opts = RenderOptions {
+        ascii: cfg.ascii
+        color: cfg.color
+        show_footer: cfg.frames == 0
+    }
+    let delay_ms = (1000 / cfg.fps).to_i64()
+    let rendered: u64 = 0
+
+    while cfg.frames == 0 || rendered < cfg.frames {
+        world.step()
+        buf.clear()
+        push_esc(mut buf, "H")
+        world.render_into(opts, mut buf)
+        std.sys.Stdio.write_out(buf.view_of())?
+        rendered += 1
+        if cfg.frames == 0 || rendered < cfg.frames {
+            std.sys.Clock.sleep(std.time.millis(delay_ms))
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let cfg = parse_args(args.view_of()) catch {
+        .UnknownFlag(f) => {
+            std.sys.Stdio.eprintln("error: unknown flag '$f'\n")
+            std.sys.Stdio.eprintln(usage())
+            return 2
+        }
+        .MissingValue(f) => {
+            std.sys.Stdio.eprintln("error: missing value for '$f'\n")
+            return 2
+        }
+        .InvalidNumber(v) => {
+            std.sys.Stdio.eprintln("error: invalid number '$v'\n")
+            return 2
+        }
+    }
+
+    run_cli(cfg) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to write to terminal")
+            return 1
+        }
+    }
+    0
 }
