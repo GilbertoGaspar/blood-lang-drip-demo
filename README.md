@@ -2,6 +2,10 @@
 
 An animated dripping **BLOOD** ASCII art CLI written in [Blood](https://github.com/anomalyco/blood).
 
+<p align="center">
+  <img src="assets/preview.gif" alt="Animated dripping BLOOD ASCII preview" width="506">
+</p>
+
 ## Features
 - Bold block-letter `BLOOD` banner with a 24-bit ANSI arterial crimson gradient and subtle heartbeat pulse.
 - Multi-stage dripping blood physics: swelling buds, stretching crimson strands, detaching falling droplets with gravity, splash ripples, and a glistening blood pool.
