@@ -133,7 +133,9 @@ pub fn run_cli(cfg: Config) needs { std.sys.Stdio, std.sys.Clock } fails { std.s
         push_reset(mut cleanup)
         push_esc(mut cleanup, "?25h")
         push_esc(mut cleanup, "?1049l")
-        std.sys.Stdio.write_out(cleanup.view_of()) catch { std.sys.IoError { .. } => () }
+        std.sys.Stdio.write_out(cleanup.view_of()) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("warning: failed to restore terminal state")
+        }
     }
 
     let opts = RenderOptions {
@@ -160,16 +162,16 @@ pub fn run_cli(cfg: Config) needs { std.sys.Stdio, std.sys.Clock } fails { std.s
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     let cfg = parse_args(args.view_of()) catch {
-        .UnknownFlag(f) => {
+        ParseError.UnknownFlag(f) => {
             std.sys.Stdio.eprintln("error: unknown flag '$f'\n")
             std.sys.Stdio.eprintln(usage())
             return 2
         }
-        .MissingValue(f) => {
+        ParseError.MissingValue(f) => {
             std.sys.Stdio.eprintln("error: missing value for '$f'\n")
             return 2
         }
-        .InvalidNumber(v) => {
+        ParseError.InvalidNumber(v) => {
             std.sys.Stdio.eprintln("error: invalid number '$v'\n")
             return 2
         }
