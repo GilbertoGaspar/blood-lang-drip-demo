@@ -1,0 +1,5 @@
+Package {
+    name: "blood_drip"
+    version: "0.1.0"
+    entry: "blood_drip.main"
+}
